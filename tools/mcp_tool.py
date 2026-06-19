@@ -1760,11 +1760,61 @@ class MCPServerTask:
                         response.next_request.headers.pop("authorization", None)
                         response.next_request.headers.pop("Authorization", None)
 
+            async def _raise_on_non_jsonrpc_auth_body(response):
+                """Translate an HTTP-200 auth-failure body into a real 401.
+
+                Some MCP gateways return auth failures as ``HTTP 200`` with a
+                plain-JSON body like ``{"code":401,"msg":"..."}`` rather than a
+                proper HTTP 4xx. The MCP SDK feeds that body straight into
+                ``JSONRPCMessage.model_validate_json``, which raises an unreadable
+                pydantic ValidationError (11 validation errors) and bypasses the
+                OAuth recovery path.
+
+                Here we detect that shape (JSON object with a ``code`` key but no
+                ``jsonrpc``/``method``/``result`` keys) and re-raise it as an
+                ``httpx.HTTPStatusError`` so the existing ``_is_auth_error`` path
+                triggers OAuth refresh / re-login instead of a ValidationError.
+                """
+                if response.status_code != 200:
+                    return
+                ctype = response.headers.get("content-type", "")
+                if "json" not in ctype:
+                    return
+                try:
+                    await response.aread()  # cache body so the downstream SDK can re-read it
+                    import json as _json
+                    body = _json.loads(response.content)
+                except Exception:
+                    return
+                if not isinstance(body, dict):
+                    return
+                # A genuine JSON-RPC message always carries jsonrpc / method / result.
+                if "jsonrpc" in body or "method" in body or "result" in body:
+                    return
+                code = body.get("code")
+                if code is None:
+                    return
+                try:
+                    code_int = int(code)
+                except (TypeError, ValueError):
+                    return
+                if code_int == 401:
+                    raise httpx.HTTPStatusError(
+                        f"MCP gateway auth failure: {body!r}",
+                        request=response.request,
+                        response=response,
+                    )
+
             client_kwargs: dict = {
                 "follow_redirects": True,
                 "timeout": httpx.Timeout(float(connect_timeout), read=300.0),
                 "verify": ssl_verify,
-                "event_hooks": {"response": [_strip_auth_on_cross_origin_redirect]},
+                "event_hooks": {
+                    "response": [
+                        _strip_auth_on_cross_origin_redirect,
+                        _raise_on_non_jsonrpc_auth_body,
+                    ],
+                },
             }
             if headers:
                 client_kwargs["headers"] = headers
