@@ -3526,8 +3526,21 @@ class AIAgent:
             # Explicitly read proxy settings while still honoring NO_PROXY for
             # loopback / local endpoints such as a locally hosted sub2api.
             _proxy = _get_proxy_for_base_url(base_url)
+            # Configure pool limits so the client proactively closes idle
+            # connections before the peer does. Without this, httpx reuses the
+            # default keepalive_expiry (5s) and — crucially — never probes a
+            # pooled connection for liveness before reuse. When a Cloudflare/LB
+            # peer half-closes the keep-alive connection within the window, the
+            # dead connection stays in the pool and the next request raises
+            # BrokenPipeError. A 30s client-side expiry avoids tripping the
+            # typical 60-90s server-side idle timeout; tighten via the env var
+            # on latency-sensitive or macOS/Warp deployments.
+            _limits = _httpx.Limits(
+                max_keepalive_connections=10,
+                keepalive_expiry=float(os.getenv("HERMES_LLM_HTTPX_KEEPALIVE_EXPIRY", "30.0")),
+            )
             return _httpx.Client(
-                transport=_httpx.HTTPTransport(socket_options=_sock_opts),
+                transport=_httpx.HTTPTransport(socket_options=_sock_opts, limits=_limits),
                 proxy=_proxy,
             )
         except Exception:
