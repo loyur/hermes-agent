@@ -36,7 +36,7 @@ from agent.prompt_builder import format_steer_marker
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.trajectory import convert_scratchpad_to_think
 from agent.credential_pool import STATUS_EXHAUSTED
-from agent.error_classifier import FailoverReason
+from agent.error_classifier import FailoverReason, _TRANSPORT_ERROR_TYPES
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 
 logger = logging.getLogger(__name__)
@@ -1061,11 +1061,12 @@ def restore_primary_runtime(agent) -> bool:
 
 # Which error types indicate a transient transport failure worth
 # one more attempt with a rebuilt client / connection pool.
-_TRANSIENT_TRANSPORT_ERRORS = frozenset({
-    "ReadTimeout", "ConnectTimeout", "PoolTimeout",
-    "ConnectError", "RemoteProtocolError",
-    "APIConnectionError", "APITimeoutError",
-})
+# Reuse the canonical set from error_classifier to avoid drift. Previously this
+# was a hand-maintained subset that omitted BrokenPipeError / ConnectionResetError
+# / ServerDisconnectedError, so a keep-alive connection half-closed by the peer
+# (→ BrokenPipeError on next reuse) never triggered client rebuild, leaving the
+# process stuck after retries were exhausted.
+_TRANSIENT_TRANSPORT_ERRORS = _TRANSPORT_ERROR_TYPES
 
 
 
