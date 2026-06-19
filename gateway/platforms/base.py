@@ -21,6 +21,7 @@ from abc import ABC, abstractmethod
 from urllib.parse import urlsplit
 
 from utils import normalize_proxy_url
+from gateway.platforms.helpers import strip_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -3490,11 +3491,15 @@ class BasePlatformAdapter(ABC):
                     logger.debug("[%s] Could not send delivery-failure notice: %s", self.name, notify_err)
                 return result
 
-        # Non-network / post-retry formatting failure: try plain text as fallback
+        # Non-network / post-retry formatting failure: try plain text as fallback.
+        # Strip markdown so the fallback content does not re-trigger the same
+        # post/markdown path that just failed (e.g. Feishu re-routes markdown
+        # content through the "post" msg_type via _MARKDOWN_HINT_RE).
         logger.warning("[%s] Send failed: %s — trying plain-text fallback", self.name, error_str)
+        _plain = strip_markdown(content)[:3500]
         fallback_result = await self.send(
             chat_id=chat_id,
-            content=f"(Response formatting failed, plain text:)\n\n{content[:3500]}",
+            content=f"(Response formatting failed, plain text:)\n\n{_plain}",
             reply_to=reply_to,
             metadata=metadata,
         )
